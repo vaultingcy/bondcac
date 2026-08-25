@@ -1,0 +1,100 @@
+import datetime
+import calendar
+import pandas as pd
+
+def get_start_date_of_previous_month(target_date: datetime.date) -> datetime.date:
+    """
+    전월 동일자 계산 (전월 동일자가 없는 경우 전월 말일자 사용)
+    예) 3/31 -> 2/28 (또는 2/29), 3/30 -> 2/28
+    """
+    year = target_date.year
+    month = target_date.month
+    day = target_date.day
+
+    # 전월 년/월 계산
+    if month == 1:
+        prev_year = year - 1
+        prev_month = 12
+    else:
+        prev_year = year
+        prev_month = month - 1
+
+    # 전월의 마지막 날짜 구하기
+    _, max_days_in_prev_month = calendar.monthrange(prev_year, prev_month)
+    
+    # 전월 동일자가 존재하지 않는 경우 전월 말일 적용
+    prev_day = min(day, max_days_in_prev_month)
+    
+    return datetime.date(prev_year, prev_month, prev_day)
+
+
+def calculate_1month_moving_average(
+    market_data: pd.DataFrame, 
+    calc_datetime: datetime.datetime = None
+) -> float:
+    """
+    국고채권(3년) 직전 1개월 이동평균 산출 함수
+    
+    :param market_data: ['date', 'rate_3y'] 컬럼을 가진 DataFrame (영업일 기준 공시 금리)
+    :param calc_datetime: 산출 시점 (기본값: 현재 시각)
+    """
+    if calc_datetime is None:
+        calc_datetime = datetime.datetime.now()
+
+    calc_date = calc_datetime.date()
+
+    # 1. 당일 마감 금리 포함 여부 판단
+    # market_data에 calc_date의 금리가 이미 등록되어 있다면 당일자 포함
+    has_today_data = calc_date in market_data['date'].values
+
+    if has_today_data:
+        end_date = calc_date
+    else:
+        end_date = calc_date - datetime.timedelta(days=1)
+
+    # 2. 산출 기간 설정 (전월 동일자 ~ 금리적용 시작일 전일자)
+    start_date = get_start_date_of_previous_month(end_date)
+
+    # 3. 날짜 범위 생성 (휴일/주말 포함 매일)
+    full_date_range = pd.date_range(start=start_date, end=end_date, freq='D')
+    df_full = pd.DataFrame({'date': full_date_range.date})
+
+    # 4. 공시 금리 데이터 병합 및 휴일 금리 이월 (Forward Fill)
+    # 주말/공휴일에는 직전 영업일 금리를 그대로 적용
+    df_merged = pd.merge(df_full, market_data, on='date', how='left')
+    df_merged['rate_3y'] = df_merged['rate_3y'].ffill()
+
+    # 5. 직전 1개월 평균 금리 산출
+    avg_rate = df_merged['rate_3y'].mean()
+
+    print(f"[{calc_datetime.strftime('%Y-%m-%d %H:%M')}] 기준 산출 결과")
+    print(f"- 산출 대상 기간: {start_date} ~ {end_date} (총 {len(df_merged)}일간)")
+    print(f"- 직전 1개월 이동평균 금리: {avg_rate:.3f}%\n")
+
+    return avg_rate
+
+
+# ==========================================
+# 실행 예시 (테스트)
+# ==========================================
+if __name__ == "__main__":
+    # 공시 금리 샘플 데이터 구축 (ktbinf.or.kr 데이터 기준)
+    raw_data = {
+        'date': [
+            datetime.date(2026, 7, 24), datetime.date(2026, 7, 25),
+            datetime.date(2026, 8, 18), datetime.date(2026, 8, 19),
+            datetime.date(2026, 8, 20), datetime.date(2026, 8, 21),
+            datetime.date(2026, 8, 24)
+        ],
+        'rate_3y': [3.750, 3.750, 3.847, 3.798, 3.811, 3.854, 3.836]
+    }
+    df_market = pd.DataFrame(raw_data)
+
+    # Case 1: 8/24 18시 (당일 마감 금리 존재하는 경우) -> 7/25 ~ 8/24 계산
+    test_dt_1 = datetime.datetime(2026, 8, 24, 18, 0)
+    calculate_1month_moving_average(df_market, test_dt_1)
+
+    # Case 2: 당일 마감 금리가 없는 경우 -> 7/24 ~ 8/23 계산
+    # (df_market에서 8/24일 데이터를 제거 후 8/24 산출 시뮬레이션)
+    df_market_no_today = df_market[df_market['date'] < datetime.date(2026, 8, 24)]
+    calculate_1month_moving_average(df_market_no_today, test_dt_1)
